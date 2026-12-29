@@ -16,17 +16,20 @@ from typing import Any
 
 # USD per million tokens: (input, output, cache read). Cache writes are 1.25× input (5-minute TTL) / 2× (1 hour).
 PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-mythos-5-1": (10.0, 50.0, 0.25),
     "claude-fable-5": (10.0, 50.0, 1.0),
     "claude-mythos-5": (10.0, 50.0, 1.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.20),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
     "claude-opus-5": (5.0, 25.0, 0.50),
     "claude-opus-4-8": (5.0, 25.0, 0.50),
     "claude-opus-4-7": (5.0, 25.0, 0.50),
     "claude-opus-4-6": (5.0, 25.0, 0.50),
     "claude-opus-4-5": (5.0, 25.0, 0.50),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-sonnet-4-5": (3.0, 15.0, 0.30),
@@ -34,9 +37,9 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
 # a model id this table doesn't know yet is priced as the newest of its family
-FAMILY_DEFAULT = {"fable": "claude-fable-5-1", "mythos": "claude-mythos-5-1", "opus": "claude-opus-5-5",
-                  "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
-DEFAULT_MODEL = "claude-sonnet-5-5"
+FAMILY_DEFAULT = {"fable": "claude-fable-5-2", "mythos": "claude-mythos-5-1", "opus": "claude-opus-5-6",
+                  "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5"}
+DEFAULT_MODEL = "claude-sonnet-5-6"
 CACHE_WRITE_5M = 1.25
 CACHE_WRITE_1H = 2.0
 

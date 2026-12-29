@@ -32,7 +32,8 @@ M = 1_000_000
 @pytest.mark.parametrize(
     ("model", "inp", "out", "read", "w5", "w1"),
     [
-        ("claude-sonnet-5-5", 2.0, 10.0, 0.20, 2.5, 4.0),
+        ("claude-sonnet-5-5", 2.0, 10.0, 0.10, 2.5, 4.0),
+        ("claude-opus-5-6", 4.0, 20.0, 0.20, 5.0, 8.0),
         ("claude-opus-5-5", 4.0, 20.0, 0.20, 5.0, 8.0),
         ("claude-haiku-5-5", 0.10, 0.50, 0.01, 0.125, 0.20),
     ],
@@ -52,10 +53,10 @@ def test_usage_cost_reads_cache_creation_breakdown():
     usage = {"input_tokens": 1000, "output_tokens": 2000, "cache_read_input_tokens": 3000,
              "cache_creation_input_tokens": 4000,
              "cache_creation": {"ephemeral_5m_input_tokens": 1000, "ephemeral_1h_input_tokens": 3000}}
-    expect = (1000 * 2 + 2000 * 10 + 3000 * 0.2 + 1000 * 2 * 1.25 + 3000 * 2 * 2.0) / M
+    expect = (1000 * 2 + 2000 * 10 + 3000 * 0.1 + 1000 * 2 * 1.25 + 3000 * 2 * 2.0) / M
     assert usage_cost("claude-sonnet-5-5", usage) == pytest.approx(expect)
     plain = {k: v for k, v in usage.items() if k != "cache_creation"}
-    assert usage_cost("claude-sonnet-5-5", plain) == pytest.approx((1000 * 2 + 2000 * 10 + 3000 * 0.2 + 4000 * 2 * 1.25) / M)
+    assert usage_cost("claude-sonnet-5-5", plain) == pytest.approx((1000 * 2 + 2000 * 10 + 3000 * 0.1 + 4000 * 2 * 1.25) / M)
 
 
 @pytest.mark.parametrize(
@@ -67,8 +68,8 @@ def test_usage_cost_reads_cache_creation_breakdown():
         ("CLAUDE-OPUS-5-5", "claude-opus-5-5"),
         ("anthropic.claude-haiku-4-5", "claude-haiku-4-5"),
         ("us.anthropic.claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
-        ("claude-opus-9-9", "claude-opus-5-5"),  # unknown version: newest of the family
-        ("claude-fable-7", "claude-fable-5-1"),
+        ("claude-opus-9-9", "claude-opus-5-6"),  # unknown version: newest of the family
+        ("claude-fable-7", "claude-fable-5-2"),
         ("mystery-model", DEFAULT_MODEL),
         ("", DEFAULT_MODEL),
         (None, DEFAULT_MODEL),
@@ -126,7 +127,7 @@ def test_compact_cost_from_usage_or_pre_post_tokens(tmp_path):
     cost, usage = svc._compact_cost({"model": "claude-sonnet-5-5", "usage": {"output_tokens": 30_000}, "cost_usd": 9.9})
     assert cost == pytest.approx(0.3) and usage == {"output_tokens": 30_000}
     cost, usage = svc._compact_cost({"model": "claude-sonnet-5-5", "pre_tokens": 100_000, "post_tokens": 5_000})
-    assert cost == pytest.approx(100_000 * 0.2 / M + 5_000 * 10 / M) and usage == {}
+    assert cost == pytest.approx(100_000 * 0.1 / M + 5_000 * 10 / M) and usage == {}
 
 
 # ---------------- reprice_ledger ----------------
@@ -154,7 +155,7 @@ def test_reprice_ledger_rewrites_old_rows_once(tmp_path):
     assert chat["cost_usd"] == pytest.approx(usage_cost("claude-sonnet-5-5", usage))
     assert chat["cost_usd"] < 1
     assert (chat["input_tokens"], chat["output_tokens"], chat["cache_read_tokens"], chat["cache_write_tokens"]) == (10, 1000, 200_000, 20_000)
-    assert compact["cost_usd"] == pytest.approx(80_000 * 0.2 / M + 4_000 * 10 / M)  # reads the context, writes the summary
+    assert compact["cost_usd"] == pytest.approx(80_000 * 0.1 / M + 4_000 * 10 / M)  # reads the context, writes the summary
     assert store.get_meta("usage_repriced") == "1"
 
     # a second service on the same database leaves the ledger alone
@@ -271,7 +272,7 @@ def test_scanner_sums_nested_files_by_bucket_and_source(tree):
     br = rows[(bucket_text(b), "bridge")]
     assert br["requests"] == 2 and br["output_tokens"] == 150 and br["input_tokens"] == 10
     assert br["cache_read_tokens"] == 1000 and br["cache_write_tokens"] == 200
-    assert br["cost_usd"] == pytest.approx((10 * 2 + 150 * 10 + 1000 * 0.2 + 200 * 2.5) / M)
+    assert br["cost_usd"] == pytest.approx((10 * 2 + 150 * 10 + 1000 * 0.1 + 200 * 2.5) / M)
     assert rows[(bucket_text(b), "local")]["output_tokens"] == 20  # nested file, other cwd
     assert rows[(bucket_text(b + 60), "local")]["requests"] == 1
     assert len(rows) == 3
