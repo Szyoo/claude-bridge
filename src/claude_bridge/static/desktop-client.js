@@ -68,8 +68,12 @@ export class DesktopClient extends BridgeClient {
   async send(text, { thread = null, files = [] } = {}) {
     if (!thread) throw new Error('先在左边选一个会话');
     const images = files.map(f => this.uploads.get(f)).filter(Boolean), o = this.overrides.get(thread) || {};
-    const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    // the same message again after a send that never answered keeps its number: the computer takes it only once
+    const key = JSON.stringify([thread, text, files]);
+    if (this.unsent?.key !== key) this.unsent = { key, nonce: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}` };
+    const { nonce } = this.unsent;
     await this.request('POST', this.url(thread, '/messages'), { text, images, model: o.model || '', effort: o.effort || '', nonce });
+    if (this.unsent?.key === key) this.unsent = null;
     for (const f of files) this.uploads.delete(f);
     return { thread };
   }

@@ -51,6 +51,15 @@ test('a session is followed: snapshot, live text, end, rewind', async () => {
   assert.equal(c.chat().model, 'claude-x');
 });
 
+test('the same message sent again after a failure keeps its nonce; a new one after success', async () => {
+  const seen = []; let fail = true;
+  const c = new DesktopClient({ fetch: async (url, o) => { seen.push(JSON.parse(o.body).nonce); if (fail) throw new Error('offline'); return ok({ ok: true }); } });
+  await assert.rejects(c.send('hey', { thread: 's' }));
+  fail = false;
+  await c.send('hey', { thread: 's' }); await c.send('hey', { thread: 's' });
+  assert.equal(seen[0], seen[1]); assert.notEqual(seen[1], seen[2]);
+});
+
 test('sending carries the picked model and the images, then forgets them', async () => {
   let body;
   const c = new DesktopClient({ fetch: async (url, o) => { body = JSON.parse(o.body); return ok({ ok: true }); } });

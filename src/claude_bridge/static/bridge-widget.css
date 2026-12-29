@@ -547,6 +547,12 @@ body.bridge-dragging { user-select: none; cursor: grabbing; }
 .bridge-pb .bridge-send[data-armed] { background: var(--bridge-send-bg); color: var(--bridge-send-fg); }
 .bridge-pb .bridge-send[data-pressed] { transform: scale(.96); }
 .bridge-pb-glyph { display: block; width: 16px; height: 16px; transform-origin: 50% 50%; }
+/* on its way: a ring runs around the arrow (only once it takes a moment, so a quick send does not flash) */
+.bridge-send[data-sending]::before { content: ""; position: absolute; inset: 3px; border: 2px solid transparent; border-top-color: currentColor; border-radius: 50%; opacity: 0;
+  animation: bridge-sending .8s linear infinite, bridge-sending-in .15s ease-out .25s forwards; }
+.bridge-send[data-sending] .bridge-pb-glyph { transition: opacity .15s ease .25s; opacity: .25; }
+@keyframes bridge-sending { to { transform: rotate(360deg); } }
+@keyframes bridge-sending-in { to { opacity: 1; } }
 
 /* Voice Pill */
 .bridge-voice { --vp-accent: var(--bridge-fg); --vp-icon: color-mix(in srgb, var(--bridge-fg) 60%, transparent); --vp-bg: var(--bridge-voice-bg);
@@ -584,7 +590,13 @@ body.bridge-dragging { user-select: none; cursor: grabbing; }
 .bridge-voice[data-state="listening"] .bridge-voice-stop { opacity: 1; filter: blur(0); transform: scale(1); }
 .bridge-voice[data-input="key"] .bridge-voice-capsule, .bridge-voice[data-input="key"] .bridge-voice-time, .bridge-voice[data-input="key"] .bridge-voice-glyph > * { transition-duration: 0ms; }
 
-@media (pointer: coarse) { .bridge-pb .bridge-input { font-size: max(16px, 1em); } }
+@media (pointer: coarse) {
+  .bridge-pb .bridge-input { font-size: max(16px, 1em); }
+  /* fingers: the 28px buttons take taps from around them too (the keyboard's own bar starts right below the composer) */
+  .bridge-pb .bridge-bar > .bridge-icon, .bridge-pb-pick, .bridge-pb .bridge-pill { position: relative; }
+  .bridge-pb .bridge-bar > .bridge-icon::after, .bridge-pb-pick::after, .bridge-pb .bridge-pill::after { content: ""; position: absolute; inset: -8px -1px -12px; }
+  .bridge-pb .bridge-send:not(:disabled)::after { content: ""; position: absolute; inset: -10px -12px -16px -3px; }
+}
 @media (max-width: 720px) {
   .bridge-form.bridge-pb { padding: 8px 8px 6px 10px; gap: 6px; }
   .bridge-pb-pick .lbl { max-width: 7.5em; }
@@ -596,6 +608,7 @@ body.bridge-dragging { user-select: none; cursor: grabbing; }
   .bridge-pb-glow { transition: opacity .15s ease; }
   .bridge-pb-effort-fill, .bridge-pb-effort-thumb { transition: background-color .3s ease; }
   .bridge-pb-tool:active, .bridge-pb .bridge-send[data-pressed] { transform: none; }
+  .bridge-send[data-sending]::before { animation: bridge-sending-in .15s ease-out .25s forwards; }
   .bridge-voice { transform: none !important; transition: color .15s ease; }
   .bridge-voice-capsule { transition: background-color .15s ease; }
   .bridge-voice-glyph > * { filter: none !important; transform: none !important; transition: opacity .2s ease; }

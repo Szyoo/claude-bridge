@@ -1671,6 +1671,24 @@ export function mountBridgeWidget(el, client, opts = {}) {
   }
   const nearBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   const scrollBottom = () => { list.scrollTop = list.scrollHeight; };
+  // The list gets shorter or taller without its content changing (phone keyboard, a composer that grows): what was just
+  // above the composer stays there, and a reader at the bottom stays at the bottom. `edge` = the content offset at the
+  // list's bottom edge, `pinned` = at the bottom; both as of the last scroll at an unchanged size.
+  const view = { w: list.clientWidth, h: list.clientHeight, edge: 0, pinned: true };
+  const noteView = () => {
+    if (list.clientHeight !== view.h) return;  // a scroll caused by the resize itself: keepView() is about to handle it
+    view.edge = list.scrollTop + view.h; view.pinned = nearBottom();
+  };
+  const keepView = () => {
+    const w = list.clientWidth, h = list.clientHeight;
+    if (w === view.w && h === view.h) return;
+    if (view.pinned) scrollBottom();
+    else if (w === view.w && h && view.h) list.scrollTop = view.edge - h;  // another width re-wraps the text: offsets mean nothing
+    view.w = w; view.h = h;
+    noteView();
+  };
+  list.addEventListener('scroll', noteView, { passive: true });
+  list.addEventListener('load', () => { if (view.pinned) scrollBottom(); }, true);  // an image in the transcript got its height
   // 「回到最新」：读到上面时，输入框正上方居中浮出一个 ↓；滚回底部就收起
   const toBottom = $('.bridge-tobottom'), mainEl = $('.bridge-main'), formEl = $('.bridge-form');
   let toBottomRaf = 0;
@@ -1684,7 +1702,7 @@ export function mountBridgeWidget(el, client, opts = {}) {
   const laterToBottom = () => { if (!toBottomRaf) toBottomRaf = requestAnimationFrame(syncToBottom); };
   list.addEventListener('scroll', laterToBottom, { passive: true });
   new MutationObserver(laterToBottom).observe(list, { childList: true, subtree: true, characterData: true });
-  if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(laterToBottom); ro.observe(list); ro.observe(formEl); }
+  if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(() => { keepView(); laterToBottom(); }); ro.observe(list); ro.observe(formEl); }
   toBottom.addEventListener('pointerdown', (e) => e.preventDefault());  // keep the input's focus (and the keyboard) as it was
   toBottom.addEventListener('click', () => {
     list.scrollTo({ top: list.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -1954,20 +1972,26 @@ export function mountBridgeWidget(el, client, opts = {}) {
   scrim.addEventListener('click', closePops);
 
   // ---------- actions ----------
+  let sending = false;
   async function send() {
+    if (sending) return;
     if (voice?.listening) { voice.stop('key'); return; }   // Enter while dictating ends the dictation; send after a look
     const text = input.value.trim();
     if (att.busy()) { toast('图片还在上传，稍等'); return; }
     if (!text && !att.ids().length) return;
-    sendBtn.disabled = true;
+    sending = true; syncSend();
+    let timer = 0;
     try {
       const files = att.ids();
+      // a request frozen by the phone (back from the background, no signal) may never settle: say so instead of waiting
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('发送没有得到回应，看看消息有没有出现，没有再点一次')), files.length ? 120000 : 25000); });
       // queue: still answering → the server holds it (renderQueue shows it) instead of refusing
-      const r = await client.send(text, state.thread ? { thread: state.thread, files, queue: true } : { scope: o.scope, files, queue: true });
+      const r = await Promise.race([late, client.send(text, state.thread ? { thread: state.thread, files, queue: true } : { scope: o.scope, files, queue: true })]);
       input.value = ''; autoGrow(); att.clear(); closeMenu(); cp.dismissed = false;
       if (r.thread !== state.thread) subscribe(r.thread);
     } catch (e) { toast(e.message, true); }
-    syncSend();
+    clearTimeout(timer);
+    sending = false; syncSend();
   }
   // grows with the text up to maxRows lines (and never past 40% of the viewport), then scrolls
   // Back to the input after a composer button or menu pick — on a touch screen only when the keyboard was already up,
@@ -2010,7 +2034,9 @@ export function mountBridgeWidget(el, client, opts = {}) {
     const stop = busy && !can;
     const armed = busy || can;
     if (armed) sendBtn.dataset.armed = ''; else delete sendBtn.dataset.armed;
-    sendBtn.disabled = !armed || (can && att.busy());
+    sendBtn.disabled = !armed || sending || (can && att.busy());
+    if (sending) sendBtn.dataset.sending = ''; else delete sendBtn.dataset.sending;
+    sendBtn.setAttribute('aria-busy', String(sending));
     sendBtn.dataset.mode = stop ? 'stop' : busy ? 'queue' : 'send';
     const label = stop ? S.stop : busy ? S.queue : S.send;
     sendBtn.title = label; sendBtn.setAttribute('aria-label', label);
