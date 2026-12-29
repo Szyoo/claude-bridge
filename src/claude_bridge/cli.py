@@ -102,6 +102,8 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--scan-local-usage", action="store_true", default=env("SCAN_LOCAL_USAGE") == "1",
                    help="report this machine's whole Claude Code use (token totals per minute from ~/.claude/projects) "
                         "so the server can calibrate what 1%% of the 5h / weekly window is")
+    w.add_argument("--desktop-owners", default=env("DESKTOP_OWNERS"),
+                   help="comma list of account ids that may read and continue this machine's Claude desktop sessions (default: off)")
     w.add_argument("-v", "--verbose", action="store_true")
 
     u = sub.add_parser("users", help="manage accounts for serve --multi-user (works on the database directly)")
@@ -170,6 +172,7 @@ def worker_from_args(args: argparse.Namespace) -> Worker:
         client_tool_timeout=args.client_tool_timeout,
         local_usage_scan=args.scan_local_usage,
         max_concurrent=max(1, args.concurrency),
+        desktop_owners=tuple(o.strip() for o in (args.desktop_owners or "").split(",") if o.strip()),
     )
     if args.worker_name:
         cfg.worker_name = args.worker_name

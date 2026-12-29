@@ -20,7 +20,7 @@ def test_widget_pure_functions():
 
 
 @pytest.mark.skipif(not NODE, reason="node not installed")
-@pytest.mark.parametrize("name", ["bridge-client.js", "bridge-widget.js"])
+@pytest.mark.parametrize("name", ["bridge-client.js", "bridge-widget.js", "desktop-client.js"])
 def test_modules_parse(name):
     r = subprocess.run([NODE, "--check", str(STATIC / name)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
@@ -29,4 +29,10 @@ def test_modules_parse(name):
 @pytest.mark.skipif(not NODE, reason="node not installed")
 def test_message_status_functions():
     r = subprocess.run([NODE, "--test", str(HERE / "message_status.test.mjs")], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not NODE, reason="node not installed")
+def test_desktop_client_functions():
+    r = subprocess.run([NODE, "--test", str(HERE / "desktop_client.test.mjs")], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr

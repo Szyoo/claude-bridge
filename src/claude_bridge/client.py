@@ -79,6 +79,13 @@ class BridgeClient:
     def sync_config(self, report: dict[str, Any]) -> dict[str, Any]:
         return self._call("POST", "/config", json=report) or {}
 
+    def desktop_next(self, owners: list[str], wait: float = 25) -> list[dict[str, Any]]:
+        """Requests for this machine's desktop sessions, as soon as there are any (long poll)."""
+        return (self._call("POST", "/desktop/next", json={"owners": owners, "wait": wait}, timeout=wait + 15) or {}).get("requests") or []
+
+    def desktop_reply(self, request_id: str, body: dict[str, Any]) -> None:
+        self._call("POST", f"/desktop/replies/{request_id}", json=body, timeout=60)
+
     def next_job(self, worker: str, kinds: list[str], wait: int = 25) -> dict[str, Any] | None:
         body = {"worker": worker, "kinds": kinds, "wait": wait}
         return (self._call("POST", "/jobs/next", json=body, timeout=wait + 15) or {}).get("job")

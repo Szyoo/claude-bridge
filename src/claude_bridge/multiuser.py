@@ -28,8 +28,9 @@ from pydantic import BaseModel, Field
 from claude_bridge.accounts import Accounts, generate_password, public_user, verify_password
 from claude_bridge.api_mode import SCOPE as API_SCOPE
 from claude_bridge.api_mode import create_api_router
-from claude_bridge.auth import COOKIE_NAME, LoginLimiter
+from claude_bridge.auth import COOKIE_NAME, LoginLimiter, bearer_auth
 from claude_bridge.callers import Callers, create_caller_router
+from claude_bridge.desktop_relay import DesktopRelay, create_desktop_agent_router, create_desktop_router
 from claude_bridge.errors import BridgeError
 from claude_bridge.ipgeo import IpGeo
 from claude_bridge.plugins import load_plugin
@@ -332,6 +333,13 @@ def create_multiuser_app(
             raise HTTPException(status_code=403, detail="需要管理员权限")
         return user
 
+    # ---------------- the desktop app's sessions (the worker's owner only; nothing is stored here) ----------------
+
+    desktop = DesktopRelay()
+    app.state.desktop = desktop
+    app.include_router(create_desktop_router(desktop, api_admin))
+    app.include_router(create_desktop_agent_router(desktop, bearer_auth(agent_token or "")), prefix="/api/agent")
+
     # ---------------- API keys (self-service; only when the Messages-compatible endpoint exists) ----------------
 
     if client_tools_enabled:
@@ -455,6 +463,8 @@ def create_multiuser_app(
         backends = bridge.service.backend_usage(str(user["id"])) if user["role"] == "admin" else []
         if backends:
             out["backends"] = backends
+        if user["role"] == "admin" and desktop.serves(str(user["id"])):
+            out["desktop"] = True
         if sso:
             out["sso"] = {"portal": portal, "portal_user": user.get("portal_user"), "portal_sub": user.get("portal_sub")}
         return out

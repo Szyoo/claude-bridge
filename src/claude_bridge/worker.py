@@ -33,6 +33,7 @@ from claude_bridge._version import __version__
 from claude_bridge.backends import NAME_RE as BACKEND_NAME_RE
 from claude_bridge.backends import split_backend
 from claude_bridge.client import BridgeClient, BridgeClientError
+from claude_bridge.desktop import Desktop, DesktopAgent
 from claude_bridge.local_usage import TranscriptScanner, session_usage
 from claude_bridge.stream_json import (
     StreamState,
@@ -40,6 +41,7 @@ from claude_bridge.stream_json import (
     iter_stream,
     parse_context_report,
     parse_usage_report,
+    stream_json_user_message,
 )
 
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # `claude setup-token`
@@ -350,6 +352,8 @@ class WorkerConfig:
     add_dirs: list[str] = field(default_factory=list)
     strict_mcp: bool = False
     project_timeout: float = 900.0  # git clone of a big repository
+    # account ids that may read and continue this machine's desktop-app sessions (desktop.py); empty = off
+    desktop_owners: tuple[str, ...] = ()
 
 
 class Hooks:
@@ -411,6 +415,7 @@ class Worker:
         self._scanner: TranscriptScanner | None = None
         self._scan_thread: threading.Thread | None = None
         self._next_scan = 0.0
+        self.desktop: DesktopAgent | None = None
 
     @property
     def kinds(self) -> list[str]:
@@ -428,6 +433,9 @@ class Worker:
         if self.config.cwd:
             Path(self.config.cwd).expanduser().mkdir(parents=True, exist_ok=True)
         log.info("worker %s started (claude=%s cwd=%s kinds=%s)", self.config.worker_name, self.config.claude_bin, self.config.cwd, self.kinds)
+        if self.config.desktop_owners:
+            self.desktop = DesktopAgent(self.client, Desktop(self.config.claude_bin), self.config.desktop_owners)
+            self.desktop.start()
         backoff = 2.0
         while not self.stopping:
             try:
@@ -485,6 +493,8 @@ class Worker:
             runners = list(self._running.values())
         for cur in runners:
             cur.kill("shutdown")
+        if self.desktop is not None:
+            self.desktop.stop()
 
     def running_jobs(self) -> int:
         with self._running_lock:
@@ -1287,19 +1297,6 @@ def model_display_name(text: str | None) -> str | None:
     """'Current model: <backticked name>' or 'Set model to <backticked name>' → the name; '… not found' → None."""
     m = re.search(r"(?:Current model|Set model to)[^`]*`([^`]+)`", text or "")
     return m.group(1).strip() if m else None
-
-
-def stream_json_user_message(text: str, images: list[dict[str, str]]) -> str:
-    """One `--input-format stream-json` line: images first (Claude reads image-then-text best), then the text.
-    Several images get a short label each ("图 1：" or the name the browser gave, e.g. a long-screenshot part)."""
-    content: list[dict[str, Any]] = []
-    for i, im in enumerate(images, 1):
-        if len(images) > 1:
-            content.append({"type": "text", "text": f"{im.get('name') or f'图 {i}'}："})
-        content.append({"type": "image", "source": {"type": "base64", "media_type": im["mime"], "data": im["data"]}})
-    if text:
-        content.append({"type": "text", "text": text})
-    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n"
 
 
 class ChatRunner:

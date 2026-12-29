@@ -679,7 +679,7 @@ export function renderTurn(el, m, opts = {}) {
   }
   const time = o.timestamps ? fmtTime(m.created_at) : '';
   let head = '';
-  if (o.head) {
+  if (o.head && !m.cont) {  // `cont`: the same reply going on in another message
     const meta = m.role === 'user' ? [time] : [messageModel(m), time];
     head = `<div class="bridge-turn-head"><span class="bridge-who ${m.role}">${esc(m.role === 'user' ? S.me : S.assistant)}</span>`
       + `<span class="bridge-turn-meta">${meta.filter(Boolean).map(esc).join(' · ')}</span></div>`;
@@ -1190,9 +1190,9 @@ export function effortState(efforts, current = '') {
 
 // Built-in `/` commands = what the bridge actually does for a thread (its HTTP API), nothing the backend lacks.
 // Host commands ({ name, description, run }) come after them.
-export function composerCommands({ hasThread = false, settings = false, extra = [] } = {}) {
+export function composerCommands({ hasThread = false, settings = false, extra = [], manage = true } = {}) {
   const need = hasThread ? '' : '还没有对话';
-  const rows = [
+  const rows = !manage ? [] : [
     { key: 'new', name: '/new', description: '开始一个新对话' },
     { key: 'compact', name: '/compact', description: need || '把历史压缩成摘要，让上下文变小（再确认一次）', disabled: !hasThread },
     { key: 'context', name: '/context', description: need || '查看当前会话的上下文构成与额度', disabled: !hasThread },
@@ -1526,6 +1526,7 @@ export function enhanceTurnImages(root, openImage) {
 }
 
 // ---------- queue: messages sent while Claude is answering ----------
+export const BUSY_DOT = '<i class="bridge-busy" role="img" aria-label="运行中" title="运行中"></i>';
 export const QUEUE_STRINGS = { queueNow: '立即发送', queueSend: '发送', queueBack: '撤回', queueDelivered: '已交给 Claude',
   queueBusy: (n) => `排队 ${n} 条 · Claude 会在下一步读到`, queueIdle: (n) => `${n} 条还没发出`, queueInterrupting: '正在中断当前回答…',
   queueNowHint: '停止当前回答（已做的保留），马上回复排队的消息', busyPlaceholder: 'Claude 正在回答，可以接着输入，会在下一步读到…', image: '图片' };
@@ -1540,9 +1541,10 @@ export function mountQueue(el, client, opts = {}) {
     el.hidden = !items.length;
     if (!items.length) { el.innerHTML = ''; return; }
     const urgent = items.some(i => i.urgent);
-    const head = urgent ? S.queueInterrupting : busy ? S.queueBusy(items.length) : S.queueIdle(items.length);
+    const sent = items.every(i => i.delivered);  // handed over, the answer hasn't started
+    const head = urgent ? S.queueInterrupting : sent ? S.queueDelivered : busy ? S.queueBusy(items.length) : S.queueIdle(items.length);
     el.innerHTML = `<div class="bridge-queue-head"><span>${esc(head)}</span>`
-      + (urgent ? '' : `<button type="button" class="bridge-btn bridge-tiny" data-q="now"${busy ? ` title="${esc(S.queueNowHint)}"` : ''}>${esc(busy ? S.queueNow : S.queueSend)}</button>`)
+      + (urgent || sent ? '' : `<button type="button" class="bridge-btn bridge-tiny" data-q="now"${busy ? ` title="${esc(S.queueNowHint)}"` : ''}>${esc(busy ? S.queueNow : S.queueSend)}</button>`)
       + '</div>' + items.map(i => `<div class="bridge-queue-item" data-id="${Number(i.id)}"><span class="t">${esc(i.text || '')}`
         + (i.files?.length ? `<span class="n">${esc(`${i.files.length} ${S.image}`)}</span>` : '') + '</span>'
         // delivered: already written to Claude (it reads it after the current step) — can't be taken back
@@ -1572,7 +1574,10 @@ export function mountBridgeWidget(el, client, opts = {}) {
   const o = {
     scope: '', title: 'Claude', markdown: defaultMarkdown, showThreads: true, showSettings: true,
     contextWindows: CONTEXT_WINDOWS, placeholder: '输入消息', prefsKey: 'bridge_ui', strings: {},
-    maxRows: 12, locale: '', voice: true, sources: null, commands: [], onSource: null, ...opts,
+    maxRows: 12, locale: '', voice: true, sources: null, commands: [], onSource: null,
+    // false: the threads belong to something else (the desktop app) — no new / rename / pin / delete, no compaction or
+    // context panel, no chat settings beyond the model and effort pickers
+    manage: true, ...opts,
   };
   // `assistantName`: who answers (e.g. "DeepSeek" when the turn runs on another provider); the default texts say Claude
   if (o.assistantName) {
@@ -1597,14 +1602,14 @@ export function mountBridgeWidget(el, client, opts = {}) {
 
   el.innerHTML = `
     <div class="bridge ${o.showThreads ? '' : 'no-side'}${o.fill ? ' fill' : ''}">
-      ${o.showThreads ? `<aside class="bridge-side">${o.sideHead ? `<div class="bridge-side-head">${o.sideHead}</div>` : ''}<button type="button" class="bridge-btn bridge-new" data-act="new">${esc(S.newThread)}</button>${o.sideNav ? `<div class="bridge-side-nav">${o.sideNav}</div>` : ''}<div class="bridge-threads"></div>${o.sideFoot ? `<div class="bridge-side-foot">${o.sideFoot}</div>` : ''}<div class="bridge-side-grip" title="拖动调整宽度"></div></aside><div class="bridge-side-scrim" data-act="side-close"></div>` : ''}
+      ${o.showThreads ? `<aside class="bridge-side">${o.sideHead ? `<div class="bridge-side-head">${o.sideHead}</div>` : ''}${o.manage ? `<button type="button" class="bridge-btn bridge-new" data-act="new">${esc(S.newThread)}</button>` : ''}${o.sideNav ? `<div class="bridge-side-nav">${o.sideNav}</div>` : ''}<div class="bridge-threads"></div>${o.sideFoot ? `<div class="bridge-side-foot">${o.sideFoot}</div>` : ''}<div class="bridge-side-grip" title="拖动调整宽度"></div></aside><div class="bridge-side-scrim" data-act="side-close"></div>` : ''}
       <div class="bridge-main">
         <div class="bridge-top">
           ${o.showThreads ? '<button type="button" class="bridge-icon" data-act="side" title="对话列表">☰</button>' : ''}
           ${o.topStart || ''}
           <span class="bridge-title">${esc(o.title)}</span>
           <span class="bridge-agent"><i class="bridge-dot"></i><span class="txt"></span></span>
-          ${o.showThreads ? `<button type="button" class="bridge-icon" data-act="menu" title="更多">⋯</button>
+          ${o.showThreads && o.manage ? `<button type="button" class="bridge-icon" data-act="menu" title="更多">⋯</button>
           <div class="bridge-menu" hidden><button type="button" data-act="rename">${esc(S.rename)}</button><button type="button" data-act="pin">${esc(S.pin)}</button><button type="button" class="danger" data-act="del">${esc(S.del)}</button><p class="bridge-menu-warn" role="alert" hidden></p></div>` : ''}
           ${o.topEnd || ''}
         </div>
@@ -1743,7 +1748,7 @@ export function mountBridgeWidget(el, client, opts = {}) {
   }
   function renderSession() {
     const s = summary(), job = jobActive(state.job) ? state.job : null, compacting = job?.kind === 'compact';
-    pill.hidden = s.pct == null && !compacting;
+    pill.hidden = !o.manage || (s.pct == null && !compacting);
     pill.classList.toggle('busy', compacting);
     if (compacting) pill.querySelector('.pct').innerHTML = job.status === 'running' ? `压缩中 <span data-job-since="${esc(job.started_at || '')}">${fmtElapsed(job.started_at)}</span>` : '压缩排队中';
     else if (s.pct != null) { pill.querySelector('.pct').textContent = `${s.pct}%`; pill.style.setProperty('--p', s.pct); pill.classList.toggle('hot', s.pct >= 80); }
@@ -1883,12 +1888,13 @@ export function mountBridgeWidget(el, client, opts = {}) {
     if (!o.showThreads) return;
     try {
       const d = await client.threads(o.scope);
+      if (!el.contains(list)) return;  // unmounted meanwhile
       state.threadList = new Map(d.items.map(t => [t.id, t]));
       // each row: the conversation, and its own ⋯ (the same menu as the top bar's, for that conversation)
       $('.bridge-threads').innerHTML = d.items.map(t => `<div class="bridge-thread-row"><button type="button" class="bridge-thread ${t.id === state.thread ? 'active' : ''}" data-id="${esc(t.id)}">`
-        + `<span class="t">${t.pinned ? '<span class="pin">📌</span>' : ''}${esc(t.title || S.threadTitle)}</span>`
+        + `<span class="t">${t.pinned ? '<span class="pin">📌</span>' : ''}${t.busy ? BUSY_DOT : ''}${esc(t.title || S.threadTitle)}</span>`
         + `<span class="p">${esc(t.preview || '')}</span><span class="m">${t.n ?? 0} 条 · ${esc(fmtRelative(t.updated_at))}${quotaText(t.quota_pct)}</span></button>`
-        + `<button type="button" class="bridge-thread-more" data-act="menu" data-id="${esc(t.id)}" title="更多" aria-label="更多：${esc(t.title || S.threadTitle)}">⋯</button></div>`).join('');
+        + (o.manage ? `<button type="button" class="bridge-thread-more" data-act="menu" data-id="${esc(t.id)}" title="更多" aria-label="更多：${esc(t.title || S.threadTitle)}">⋯</button>` : '') + '</div>').join('');
       if (!state.thread && d.current) subscribe(d.current);
     } catch (e) { toast(e.message, true); }
   }
@@ -1934,7 +1940,7 @@ export function mountBridgeWidget(el, client, opts = {}) {
     closePops();
     if (kind === 'prefs') {
       const body = popShell(p, '设置', closePops);
-      body.innerHTML = '<div class="bridge-pop-title">界面</div><div class="ui"></div>' + (o.showSettings && state.settings ? '<div class="bridge-pop-title">对话</div><div class="chat"></div>' : '');
+      body.innerHTML = '<div class="bridge-pop-title">界面</div><div class="ui"></div>' + (o.showSettings && o.manage && state.settings ? '<div class="bridge-pop-title">对话</div><div class="chat"></div>' : '');
       // fill: the widget is the whole page, so the chat-height preference has nothing to size
       const fields = o.fill ? PREF_FIELDS.map(f => f.key).filter(k => k !== 'height') : undefined;
       renderPrefsPanel(body.querySelector('.ui'), prefs, { onChange: (_, key) => usePrefs(key), fields });
@@ -2067,7 +2073,7 @@ export function mountBridgeWidget(el, client, opts = {}) {
     renderMenu();
     setExpanded();
   }
-  function commandRows() { return composerCommands({ hasThread: !!state.thread, settings: !!(o.showSettings && state.settings), extra: o.commands || [] }); }
+  function commandRows() { return composerCommands({ hasThread: !!state.thread, settings: !!(o.showSettings && state.settings), extra: o.commands || [], manage: o.manage }); }
   async function sourceRows(query) {
     if (typeof o.sources === 'function') return (await o.sources(query)) || [];
     return filterSources(o.sources, query);
@@ -2433,6 +2439,7 @@ export function mountBridgeWidget(el, client, opts = {}) {
     },
     openThread,
     refresh() { loadThreads(); loadSettings(); },
+    reloadThreads: loadThreads,
     get thread() { return state.thread; },
     get prefs() { return prefs; },
     get input() { return input; },

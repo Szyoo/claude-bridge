@@ -135,6 +135,19 @@ def tool_result_text(content: Any) -> str:
     return "" if content is None else json.dumps(content, ensure_ascii=False)
 
 
+def stream_json_user_message(text: str, images: list[dict[str, str]]) -> str:
+    """One `--input-format stream-json` line: images first (Claude reads image-then-text best), then the text.
+    Several images get a short label each ("图 1：" or the name the browser gave, e.g. a long-screenshot part)."""
+    content: list[dict[str, Any]] = []
+    for i, im in enumerate(images, 1):
+        if len(images) > 1:
+            content.append({"type": "text", "text": f"{im.get('name') or f'图 {i}'}："})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": im["mime"], "data": im["data"]}})
+    if text:
+        content.append({"type": "text", "text": text})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n"
+
+
 USAGE_SUM_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 

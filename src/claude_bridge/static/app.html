@@ -28,7 +28,8 @@
   <div id="app" class="app-fill"></div>
   <script type="module">
     import { BridgeClient } from '/static/bridge/bridge-client.js';
-    import { mountBridgeWidget, loadPrefs, savePrefs, applyPrefs } from '/static/bridge/bridge-widget.js';
+    import { DesktopClient, RECENT, SCHEDULED } from '/static/bridge/desktop-client.js';
+    import { mountBridgeWidget, loadPrefs, savePrefs, applyPrefs, BUSY_DOT } from '/static/bridge/bridge-widget.js';
     import { api, esc, fmtPct, fmtSeen, toast, fmtMoney, fmtBalance, fmtTok } from '/static/bridge/bridge-pages.js';
     import { attachMenu } from '@szyyw/design/menu.js';
     import { confirm } from '@szyyw/design/confirm.js';
@@ -57,11 +58,18 @@
     // ---- the sidebar: the model service on top (the biggest switch: Claude | DeepSeek), ＋ new, then a tree —
     // 对话 and each project are nodes that open to their sessions (titles only) — and your account at the foot. The
     // top bar only names the open conversation. On the DeepSeek side everything about the account is DeepSeek's own.
+    // 「桌面端」: the sessions of the Claude desktop app on the owner's computer (admins the worker names). Same place
+    // in the switch, its own client: the tree's nodes are 最近, the project folders and 定时任务.
+    const DESK = '~desktop';
+    let deskOn = false, deskNode = store.get('bridge_desktop_node', '') || RECENT, deskTimer = null;
+    const isDesk = () => backend === DESK;
+    const desk = new DesktopClient({ store, onAuthLost: () => { location.href = '/login'; },
+      onSession: () => { if (isDesk()) widget?.refresh(); }, onNotice: (t) => toast(t, true) });
     const backendSeg = () => {
-      if (!backends.length) return '';
+      if (!backends.length && !deskOn) return '';
       // the tab shows the short name ("Qwen（本地）" → "Qwen"); the full one is its tooltip
       const opt = (name, label) => `<button type="button" data-backend="${esc(name)}" aria-pressed="${backend === name}"${backend === name ? ' class="active"' : ''} title="${esc(label)}">${esc(String(label).replace(/\s*[（(].*[）)]\s*$/, '') || label)}</button>`;
-      return `<div class="seg bp-backend" role="group" aria-label="模型服务">${opt('', 'Claude')}${backends.map(b => opt(b.name, b.label)).join('')}</div>`;
+      return `<div class="seg bp-backend" role="group" aria-label="模型服务">${opt('', 'Claude')}${backends.map(b => opt(b.name, b.label)).join('')}${deskOn ? opt(DESK, '桌面端') : ''}</div>`;
     };
     // The tree. A node's key: "chat" (the plain conversations) or "p:<project>". The open node's session list is the
     // chat widget's own (moved into its [data-threads-slot]); other opened nodes list their sessions' titles, fetched
@@ -71,14 +79,14 @@
     let openNodes = loadOpen();
     const saveOpen = () => store.set(treeKey(), JSON.stringify([...openNodes]));
     const scopeOf = (key) => key === 'chat' ? sfx() : `code:${key.slice(2)}${sfx()}`;
-    const activeKey = () => mode === '' ? 'chat' : (project ? `p:${project}` : null);
+    const activeKey = () => isDesk() ? deskNode : mode === '' ? 'chat' : (project ? `p:${project}` : null);
     const CHEVRON = iconSvg('chevron-right'), PLUS = iconSvg('plus');
-    function treeNode(key, icon, name, sub, active) {
+    function treeNode(key, icon, name, sub, active, canNew = true) {
       const isActive = key === active, open = isActive || openNodes.has(key);
       return `<div class="bp-node${key === 'chat' ? ' chat' : ''}${isActive ? ' active' : ''}${open ? ' open' : ''}" data-node="${esc(key)}">`
         + `<div class="bp-node-head"><button type="button" class="bp-node-toggle" data-toggle aria-expanded="${open}">${CHEVRON}${icon}`
         + `<span class="n">${esc(name)}</span>${sub ? `<span class="s">${esc(sub)}</span>` : ''}</button>`
-        + `<button type="button" class="bp-node-new" data-new title="新会话" aria-label="在 ${esc(name)} 里开新会话">${PLUS}</button></div>`
+        + (canNew ? `<button type="button" class="bp-node-new" data-new title="新会话" aria-label="在 ${esc(name)} 里开新会话">${PLUS}</button>` : '') + '</div>'
         + `<div class="bp-node-body">${isActive ? '<div data-threads-slot></div>' : ''}</div></div>`;
     }
     function treeHtml(active) {
@@ -100,16 +108,26 @@
         + (ready.length ? '' : '<p class="bp-tree-empty">还没有项目：点上面的 ＋ 新建或克隆</p>')
         + '</div>';
     }
+    function deskTree(active) {
+      const busy = (n) => n ? `${n} 个运行中` : '';
+      const ps = desk.projects();
+      return '<input type="search" class="field small bp-tree-search" placeholder="搜索会话和项目" aria-label="搜索会话和项目" autocomplete="off" data-1p-ignore data-lpignore="true" />'
+        + '<div class="bp-tree">' + treeNode(RECENT, iconSvg('history'), '最近', busy(ps.reduce((n, p) => n + p.busy, 0)), active, false)
+        + '<div class="bp-tree-label"><span>项目</span></div>'
+        + ps.map(p => treeNode(`p:${p.name}`, FOLDER, p.name, busy(p.busy), active, false)).join('')
+        + (desk.inNode(SCHEDULED).length ? '<div class="bp-tree-label"><span>其他</span></div>' + treeNode(SCHEDULED, iconSvg('calendar'), '定时任务', '', active, false) : '')
+        + '</div>';
+    }
     // opened nodes other than the active one: their sessions' titles
-    async function fillNode(node) {
+    async function fillNode(node, quiet = false) {
       const body = node.querySelector(':scope > .bp-node-body');
       if (!body || node.classList.contains('active') || body.dataset.loaded) return;
       body.dataset.loaded = '1';
-      body.innerHTML = '<div class="bp-tree-note">加载中…</div>';
+      if (!quiet) body.innerHTML = '<div class="bp-tree-note">加载中…</div>';
       try {
-        const d = await api('GET', `/api/threads?scope=${encodeURIComponent(scopeOf(node.dataset.node))}`);
+        const d = isDesk() ? await desk.threads(node.dataset.node) : await api('GET', `/api/threads?scope=${encodeURIComponent(scopeOf(node.dataset.node))}`);
         body.innerHTML = d.items.length
-          ? d.items.map(t => `<button type="button" class="bp-tree-thread" data-thread="${esc(t.id)}">${t.pinned ? '<span class="pin">📌</span>' : ''}${esc(t.title || (node.dataset.node === 'chat' ? '新对话' : '新会话'))}</button>`).join('')
+          ? d.items.map(t => `<button type="button" class="bp-tree-thread" data-thread="${esc(t.id)}">${t.pinned ? '<span class="pin">📌</span>' : ''}${t.busy ? BUSY_DOT : ''}${esc(t.title || (node.dataset.node === 'chat' ? '新对话' : '新会话'))}</button>`).join('')
           : '<div class="bp-tree-note">还没有会话</div>';
       } catch (e) { body.innerHTML = ''; delete body.dataset.loaded; toast(e.message, true); }
     }
@@ -125,6 +143,11 @@
       const was = activeKey();  // the node being left stays open, like the one being entered
       if (was) openNodes.add(was);
       openNodes.add(key); saveOpen();
+      if (isDesk()) {
+        if (threadId) await desk.selectThread(threadId, key);
+        deskNode = key; store.set('bridge_desktop_node', key);
+        return transition(() => show());
+      }
       if (threadId) { try { await client.selectThread(threadId, scopeOf(key)); } catch {} }
       mode = key === 'chat' ? '' : 'code'; project = key === 'chat' ? null : key.slice(2);
       store.set('bridge_mode', mode); store.set('bridge_project', project);
@@ -133,7 +156,7 @@
     }
     const ACCT = '<div class="bp-acct"></div>';
     // another provider (DeepSeek): its account balance and spend, a small card linking to its own page; filled by renderAccount
-    const svcCard = () => backend ? `<a class="bp-svc-card" href="/account?svc=${encodeURIComponent(backend)}" aria-label="${esc(backendLabel())} 余额与用量"></a>` : '';
+    const svcCard = () => backend && !isDesk() ? `<a class="bp-svc-card" href="/account?svc=${encodeURIComponent(backend)}" aria-label="${esc(backendLabel())} 余额与用量"></a>` : '';
     const sideHead = () => (backendSeg() + svcCard()) || undefined;
 
     // Swaps views with a View Transition: the sidebar box and the top bar stay, their contents slide in the
@@ -165,7 +188,7 @@
       if (!reduced()) await new Promise(r => setTimeout(r, 300));
       if (backend === next) transition(() => show(), next ? 'fwd' : 'back');
     }
-    function unmount() { widget?.destroy(); widget = null; clearTimeout(poll); poll = null; }
+    function unmount() { widget?.destroy(); widget = null; clearTimeout(poll); poll = null; clearInterval(deskTimer); deskTimer = null; }
 
     function mountChat(scope, proj = null) {
       unmount();
@@ -184,7 +207,33 @@
       return listReady();
     }
 
+    // ---------- 桌面端 ----------
+    async function mountDesktop() {
+      document.title = 'claude-bridge · 桌面端';
+      try { await desk.refresh(); } catch (e) { toast(e.message, true); }
+      if (!isDesk()) return;
+      if (deskNode !== RECENT && !desk.inNode(deskNode).length) deskNode = RECENT;
+      unmount();
+      widget = mountBridgeWidget(app, desk, {
+        scope: deskNode, title: '桌面端', fill: true, manage: false, sideHead: sideHead(), sideNav: deskTree(deskNode), sideFoot: ACCT,
+        placeholder: '接着这个会话说',
+        strings: { threadTitle: '未命名会话', empty: '在左边选一个会话', polling: '重新连接电脑…', helperOff: '电脑离线',
+          waitingHelper: '等待开始…', queueBusy: (n) => `排队 ${n} 条 · 这轮答完就发出`, queueDelivered: '已发出，等 Claude 开始',
+          busyPlaceholder: 'Claude 正在回答，可以先输入，答完就发出' },
+        openImage: (items, start, link) => openLightbox({ items, start, returnFocus: link }),
+      });
+      renderAccount(); fillOpenNodes();
+      deskTimer = setInterval(async () => {
+        if (document.hidden) return;
+        try { if (!(await desk.refresh()) || !isDesk()) return; } catch { return; }
+        widget?.reloadThreads();
+        for (const n of app.querySelectorAll('.bp-node.open:not(.active)')) { delete n.querySelector(':scope > .bp-node-body').dataset.loaded; fillNode(n, true); }
+      }, 8000);
+      return listReady();
+    }
+
     async function show() {
+      if (isDesk()) return mountDesktop();
       const tag = backend ? ` · ${backendLabel()}` : '';
       await loadProjects();  // the sidebar tree lists the projects in every view
       if (mode === '') { document.title = `claude-bridge · Chat${tag}`; return mountChat(sfx()); }
@@ -417,8 +466,8 @@
       }
     }
     // which backends this account may switch to (none for most accounts); a stale saved choice falls back to Claude
-    try { backends = ((await api('GET', '/api/me')).backends || []).map(b => ({ name: b.name, label: b.label })); } catch {}
-    if (backend && !backends.some(b => b.name === backend)) { backend = ''; store.set('bridge_backend', null); }
+    try { const me = await api('GET', '/api/me'); deskOn = !!me.desktop; backends = (me.backends || []).map(b => ({ name: b.name, label: b.label })); } catch {}
+    if (backend && !(deskOn && isDesk()) && !backends.some(b => b.name === backend)) { backend = ''; store.set('bridge_backend', null); }
     show();
     setInterval(renderAccount, 120000);
     // A new release loads by itself (and after a long time away the page starts afresh) unless a draft is in the composer

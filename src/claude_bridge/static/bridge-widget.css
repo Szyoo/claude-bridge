@@ -82,6 +82,7 @@ body.bridge-dragging { user-select: none; cursor: grabbing; }
 .bridge-thread .t, .bridge-thread .p, .bridge-thread .m { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bridge-thread .p { color: var(--bridge-muted); font-size: .857em; }
 .bridge-thread .m { color: var(--bridge-muted); font-size: .786em; }
+.bridge-busy { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--bridge-accent); vertical-align: 1px; }
 .bridge-thread .pin { color: var(--bridge-accent); margin-right: 4px; }
 /* a conversation row and its own ⋯ at the right edge: shown on hover / keyboard focus / for the open one, always on touch */
 .bridge-thread-row { position: relative; display: flex; flex-direction: column; flex-shrink: 0; }
