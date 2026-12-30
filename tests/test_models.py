@@ -10,7 +10,8 @@ import time
 import pytest
 
 from claude_bridge import REPO, __version__
-from claude_bridge.service import latest_label
+from claude_bridge.service import PINNED_MODELS, BridgeConfig, BridgeService, latest_label
+from claude_bridge.store import BridgeStore
 from claude_bridge.worker import Worker, WorkerConfig, model_display_name
 from test_worker import FakeClient
 
@@ -165,3 +166,13 @@ def test_versions_show_server_and_helper(web, agent):
     agent.post("/api/agent/models", json={**REPORT, "bridge_version": "0.1.9"})
     assert web.get("/api/settings").json()["bridge"]["helper_version"] == "0.1.9"   # → "helper not restarted yet"
     assert web.get("/api/status").json()["bridge"]["version"] == __version__
+
+
+def test_pinned_candidates_grow_with_the_cli():
+    s = BridgeService(BridgeStore(":memory:"), BridgeConfig(scopes=None, model_choices=[{"id": "", "label": "默认"}]))
+    assert set(s.model_candidates()) == set(PINNED_MODELS)
+    s.save_agent_models({"aliases": [{"id": "opus", "name": "Opus 5.7"}, {"id": "opus[1m]", "name": "Opus 5.7 (1M context)"}],
+                         "pinned": [{"id": "claude-opus-5", "name": "Opus 5"}]})
+    got = s.model_candidates()
+    assert got[:4] == ["claude-opus-5-7", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"]
+    assert set(PINNED_MODELS) < set(got)

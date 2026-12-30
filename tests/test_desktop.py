@@ -20,6 +20,7 @@ from claude_bridge.desktop import (
     Desktop,
     DesktopAgent,
     DesktopError,
+    Item,
     build_messages,
     read_lines,
 )
@@ -216,6 +217,35 @@ def test_send_runs_in_the_session_and_streams(box):
     assert run["text"] == "next" and a[a.index("--resume") + 1] == CLI and "--fork-session" not in a
     assert a[a.index("--permission-mode") + 1] == "bypassPermissions" and a[a.index("--effort") + 1] == "high"
     assert not [k for k in run["env"] if k.startswith(("CLAUDE_CODE_", "CLAUDE_BRIDGE_", "ANTHROPIC_"))]
+
+
+def test_a_picked_model_is_remembered_until_the_app_changes_it(box):
+    assert box.choice(box.get(SID)) == {"model": "claude-x", "effort": "high"}
+    sig = box.watch(SID, wait=0)["sig"]
+    assert box.settings(SID, model="opus") == {"model": "opus", "effort": "high"}
+    w = box.watch(SID, 0, sig, wait=5)
+    assert w["sig"] != sig and w["session"]["model"] == "opus" and w["session"]["own_model"] == "claude-x"
+    again = Desktop(box.claude_bin, home=box.tmp, metadata=box.tmp / "meta")  # a restarted worker
+    s = again.get(SID)
+    assert again.choice(s)["model"] == "opus"
+    cmd = again.command(s, Item(1, "x", []))
+    assert cmd[cmd.index("--model") + 1] == "opus" and cmd[cmd.index("--effort") + 1] == "high"
+    assert again.choice({**s, "model": "claude-z"})["model"] == "claude-z"
+    for bad in ({"model": "--x"}, {"effort": "huge"}):
+        with pytest.raises(DesktopError):
+            box.settings(SID, **bad)
+
+
+def test_opening_takes_a_small_page_and_older_ones_join_it(box):
+    rows, parent = [], None
+    for i in range(30):
+        rows += [user(f"q{i}", f"u{i}", parent), answer(f"a{i}", say(str(i)), parent=f"u{i}")]
+        parent = f"a{i}"
+    box.t.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    w = box.watch(SID, wait=0)
+    assert [m["content"] for m in w["messages"] if m["role"] == "user"] == ["q27", "q28", "q29"] and w["has_more"]
+    older = box.messages(SID, w["messages"][0]["id"])["items"]
+    assert older[-2]["content"] == "q26"
 
 
 def test_waits_for_the_app_and_can_be_taken_back(box):

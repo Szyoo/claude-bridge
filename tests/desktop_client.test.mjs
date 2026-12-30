@@ -60,13 +60,35 @@ test('the same message sent again after a failure keeps its nonce; a new one aft
   assert.equal(seen[0], seen[1]); assert.notEqual(seen[1], seen[2]);
 });
 
-test('sending carries the picked model and the images, then forgets them', async () => {
-  let body;
-  const c = new DesktopClient({ fetch: async (url, o) => { body = JSON.parse(o.body); return ok({ ok: true }); } });
-  c.openId = 's'; await c.saveSettings({ model: 'claude-y' });
+test('a pick is saved on the computer; sending carries the images, then forgets them', async () => {
+  const calls = [];
+  const c = new DesktopClient({ fetch: async (url, o) => { calls.push([o.method, url, JSON.parse(o.body)]); return ok(o.method === 'PUT' ? { model: 'opus', effort: 'high' } : { ok: true }); } });
+  c.openId = 's'; c.session = { id: 's', model: 'claude-x', own_model: 'claude-x', effort: 'high' };
+  assert.deepEqual(await c.saveSettings({ model: 'opus' }), { chat: { model: 'opus', effort: 'high' } });
+  assert.deepEqual(calls[0], ['PUT', '/api/desktop/sessions/s/settings', { model: 'opus', effort: '' }]);
+  assert.equal(c.chat().model, 'opus');
   const up = await c.upload(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
   await c.send('hey', { thread: 's', files: [up.id] });
-  assert.equal(body.model, 'claude-y'); assert.deepEqual(body.images, [{ mime: 'image/png', data: 'AQID' }]);
+  const body = calls[1][2];
+  assert.deepEqual(body.images, [{ mime: 'image/png', data: 'AQID' }]);
   assert.ok(body.nonce); assert.equal(c.uploads.size, 0);
   await assert.rejects(c.send('x', {}), /选一个会话/);
+});
+
+test('a session opened again shows at once, then only the news is asked for', async () => {
+  const base = { session: { id: 's', title: 'T', model: 'm', effort: 'high' }, queue: [], error: '', errors: 0, held: false, live: '' };
+  const answers = [{ ...base, sig: '1', cursor: 0, reset: true, has_more: true, messages: [user, reply('par', 'streaming')] }];
+  const asked = []; let idle;
+  const c = new DesktopClient({ fetch: async (url) => { asked.push(url); if (answers.length) return ok(answers.shift()); idle(); return new Promise(() => {}); } });
+  const open = async () => {
+    const log = [], quiet = new Promise(r => { idle = r; });
+    const sub = c.subscribe('s', { onSnapshot: (s) => log.push(['snap', s.messages.at(-1).content, s.inflight, s.has_more, asked.length]),
+      onMessage: (m) => log.push(['msg', m.content]), onDone: (d) => log.push(['done', d.status]) });
+    await quiet; sub.close();
+    return log;
+  };
+  assert.deepEqual(await open(), [['snap', 'par', 2, true, 1]]);
+  answers.push({ ...base, sig: '2', cursor: 0, messages: [user, reply('partial', 'done')] });
+  assert.deepEqual(await open(), [['snap', 'par', 2, true, 2], ['msg', 'partial'], ['done', 'done']]);
+  assert.match(asked[2], /start=0&sig=1$/);
 });

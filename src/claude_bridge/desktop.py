@@ -36,6 +36,8 @@ PERMISSION_MODES = frozenset({"acceptEdits", "auto", "bypassPermissions", "defau
 SEGMENT_BLOCKS = 40       # a long reply is cut into messages of about this many steps, so an update resends little
 PAGE_BLOCKS = 160         # one page of history: this many steps or PAGE_TURNS prompts, whichever comes first
 PAGE_TURNS = 10
+OPEN_BLOCKS = 24          # opening a session: only its newest part, so a phone shows it at once; scrolling up loads pages
+OPEN_TURNS = 3
 MAX_WINDOW = 64 << 20     # never parse more of a transcript than this for one page
 INPUT_CHARS = 1500
 RESULT_CHARS = 1500
@@ -279,7 +281,8 @@ def _line_start(path: Path, offset: int, end: int) -> int:
     return end
 
 
-def read_page(path: Path, end: int, session: str = "") -> tuple[list[dict[str, Any]], bool]:
+def read_page(path: Path, end: int, session: str = "", *, max_blocks: int = PAGE_BLOCKS,
+              max_turns: int = PAGE_TURNS) -> tuple[list[dict[str, Any]], bool]:
     """The newest page of messages before byte `end` → (messages, is there anything older)."""
     size = 1 << 20
     while True:
@@ -289,12 +292,12 @@ def read_page(path: Path, end: int, session: str = "") -> tuple[list[dict[str, A
             break
         # the window's first reply is usually cut in half: not shown unless it is all there is
         turns = sum(m["role"] == "user" for m in msgs)
-        if turns > PAGE_TURNS or sum(m.get("_n", 0) for m in msgs[1:]) > PAGE_BLOCKS + SEGMENT_BLOCKS or size >= MAX_WINDOW:
+        if turns > max_turns or sum(m.get("_n", 0) for m in msgs[1:]) > max_blocks + SEGMENT_BLOCKS or size >= MAX_WINDOW:
             break
         size *= 4
     # newest first, whole boundary groups (a prompt and the reply's first part) until the page is full
     cut, turns, blocks = len(msgs), 0, 0
-    while cut > 0 and turns < PAGE_TURNS and blocks < PAGE_BLOCKS:
+    while cut > 0 and turns < max_turns and blocks < max_blocks:
         b = msgs[cut - 1]["_b"]
         while cut > 0 and msgs[cut - 1]["_b"] == b:
             cut -= 1
@@ -345,6 +348,8 @@ class Desktop:
         self.metadata = metadata or self.home / "Library/Application Support/Claude/claude-code-sessions"
         self.projects = self.home / ".claude/projects"
         self.processes = self.home / ".claude/sessions"
+        self.picks_file = self.home / ".claude-bridge/desktop.json"
+        self._picks: dict[str, dict[str, str]] | None = None
         self.lock = threading.RLock()
         self.lanes: dict[str, Lane] = {}
         self.slots = threading.Semaphore(MAX_RUNS)
@@ -438,7 +443,7 @@ class Desktop:
 
     def handle(self, op: str, args: dict[str, Any]) -> Any:
         fn = {"list": self.list_sessions, "messages": self.messages, "watch": self.watch, "send": self.send, "stop": self.stop,
-              "send_now": self.send_now, "unqueue": self.unqueue, "file": self.file}.get(op)
+              "send_now": self.send_now, "unqueue": self.unqueue, "file": self.file, "settings": self.settings}.get(op)
         if fn is None:
             raise DesktopError("helper 不支持这个操作，请更新", 501)
         return fn(**args)
@@ -495,7 +500,7 @@ class Desktop:
         out: dict[str, Any] = {"sig": now, "busy": busy, "answering": answering}
         page: list[dict[str, Any]] | None = None
         if start < 0 or start > size:
-            page, out["has_more"] = read_page(path, size, session)
+            page, out["has_more"] = read_page(path, size, session, max_blocks=OPEN_BLOCKS, max_turns=OPEN_TURNS)
             out["reset"] = True
         elif old[:2] != now.split(":")[:2]:
             page = build_messages(read_lines(path, start, size), from_start=start == 0, session=session)
@@ -517,9 +522,60 @@ class Desktop:
             out["live"] = lane.live
             out["queue"] = [{"id": i.id, "text": i.text, "files": [{} for _ in i.images], "delivered": i.delivered} for i in lane.items]
             out["held"], out["error"], out["errors"] = lane.held, lane.error, lane.errors
-        out["session"] = {"id": session, "title": s.get("title") or "", "project": self.project_of(s), "model": s.get("model") or "",
-                          "effort": s.get("effort") or "", "permission_mode": s.get("permissionMode") or ""}
+        out["session"] = {"id": session, "title": s.get("title") or "", "project": self.project_of(s), **self.choice(s),
+                          "own_model": s.get("model") or "", "permission_mode": s.get("permissionMode") or ""}
         return out
+
+    # ---------------- model / effort picked on the page ----------------
+
+    def _load_picks(self) -> dict[str, dict[str, str]]:
+        if self._picks is None:
+            try:
+                d = json.loads(self.picks_file.read_text(encoding="utf-8"))
+                self._picks = {str(k): v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+            except (OSError, ValueError):
+                self._picks = {}
+        return self._picks
+
+    def choice(self, s: dict[str, Any]) -> dict[str, str]:
+        """What the session's next message from here runs on: what was picked on the page, else the session's own.
+        A pick is kept as given, so an alias ("opus") keeps following the CLI's newest. It ends when the app changes
+        the session's own value afterwards."""
+        with self.lock:
+            pick = self._load_picks().get(s["sessionId"]) or {}
+        out = {}
+        for key in ("model", "effort"):
+            own = str(s.get(key) or "")
+            out[key] = pick[key] if pick.get(key) and pick.get(f"{key}_was", "") == own else own
+        return out
+
+    def settings(self, session: str, model: str = "", effort: str = "") -> dict[str, Any]:
+        s = self.get(session)
+        self._check_choice(model, effort)
+        with self.lock:
+            picks = self._load_picks()
+            pick = dict(picks.get(session) or {})
+            for key, value in (("model", model), ("effort", effort)):
+                if value:
+                    pick[key], pick[f"{key}_was"] = value, str(s.get(key) or "")
+            new = {**picks, session: pick}
+            try:
+                self.picks_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.picks_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(self.picks_file)
+            except OSError as e:
+                raise DesktopError(f"没能记住这个选择：{e.strerror}", 500) from None
+            self._picks = new
+            self.lane(session).seq += 1  # other pages watching this session show it too
+        return self.choice(s)
+
+    @staticmethod
+    def _check_choice(model: str, effort: str) -> None:
+        if model and not MODEL_ID.fullmatch(model):
+            raise DesktopError("型号不对", 422)
+        if effort and effort not in EFFORTS:
+            raise DesktopError("思考深度不对", 422)
 
     def send(self, session: str, text: str = "", images: list[dict[str, str]] | None = None, model: str = "", effort: str = "",
              nonce: str = "") -> dict[str, Any]:
@@ -528,10 +584,7 @@ class Desktop:
         text = (text or "").strip()
         if not text and not images:
             raise DesktopError("消息是空的", 422)
-        if model and not MODEL_ID.fullmatch(model):
-            raise DesktopError("型号不对", 422)
-        if effort and effort not in EFFORTS:
-            raise DesktopError("思考深度不对", 422)
+        self._check_choice(model, effort)
         if not self.cwd_of(s):
             raise DesktopError("这个会话的工作目录已经不在了，没法继续")
         with self.lock:
@@ -620,10 +673,11 @@ class Desktop:
                "--include-partial-messages"]
         if item.images:
             cmd += ["--input-format", "stream-json"]
-        model = item.model or str(s.get("model") or "")
+        chosen = self.choice(s)
+        model = item.model or chosen["model"]
         if MODEL_ID.fullmatch(model):
             cmd += ["--model", model]
-        effort = item.effort or s.get("effort")
+        effort = item.effort or chosen["effort"]
         if effort in EFFORTS:
             cmd += ["--effort", effort]
         if s.get("permissionMode") in PERMISSION_MODES:

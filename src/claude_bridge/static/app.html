@@ -210,7 +210,7 @@
     // ---------- 桌面端 ----------
     async function mountDesktop() {
       document.title = 'claude-bridge · 桌面端';
-      try { await desk.refresh(); } catch (e) { toast(e.message, true); }
+      if (!desk.fresh) { try { await desk.refresh(); } catch (e) { toast(e.message, true); } }  // else the timer below keeps it current
       if (!isDesk()) return;
       if (deskNode !== RECENT && !desk.inNode(deskNode).length) deskNode = RECENT;
       unmount();

@@ -117,6 +117,11 @@ class DesktopMessageIn(BaseModel):
     nonce: str = Field("", max_length=64)
 
 
+class DesktopSettingsIn(BaseModel):
+    model: str = Field("", max_length=100)
+    effort: str = Field("", max_length=20)
+
+
 def create_desktop_agent_router(relay: DesktopRelay, auth: Callable[..., Any]) -> APIRouter:
     r = APIRouter(dependencies=[Depends(auth)])
 
@@ -162,6 +167,10 @@ def create_desktop_router(relay: DesktopRelay, admin: Callable[..., dict[str, An
             if i.mime not in IMAGE_TYPES:
                 raise HTTPException(status_code=422, detail="只支持 PNG、JPEG、GIF、WebP 图片")
         return await relay.call(o, "send", {"session": sid, **body.model_dump()})
+
+    @r.put("/sessions/{sid}/settings")
+    async def settings(sid: str, body: DesktopSettingsIn, o: str = Depends(owner)):
+        return await relay.call(o, "settings", {"session": sid, **body.model_dump()})
 
     @r.post("/sessions/{sid}/stop")
     async def stop(sid: str, o: str = Depends(owner)):

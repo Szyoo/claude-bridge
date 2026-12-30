@@ -40,6 +40,9 @@ def check_compact_window(v: Any) -> int:
     if n and not COMPACT_WINDOW_MIN <= n <= 1_000_000:
         raise BadRequest(f"自动压缩阈值需为 0（默认）或 {COMPACT_WINDOW_MIN}..1000000 tokens")
     return n
+MODEL_FAMILIES = ("opus", "sonnet", "haiku", "fable")
+PINNED_MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5",
+                 "claude-fable-5-2", "claude-fable-5-1")
 DEFAULT_EFFORTS = ["", "low", "medium", "high", "xhigh", "max"]
 SESSION_JOB_KINDS = ("context", "compact")  # jobs that act on a thread's Claude session; the page shows their progress
 # "usage": a finished turn (the CLI's result); "partial_usage": a cancelled / timed-out / failed one, read from its transcript
@@ -814,8 +817,20 @@ class BridgeService:
     # ---------------- models (reported by the worker's CLI) ----------------
 
     def model_candidates(self) -> list[str]:
-        """Pinned model ids the worker should validate against its local CLI."""
-        return [m["id"] for m in self.config.model_choices if m.get("id")]
+        """Pinned model ids the worker should validate against its local CLI: the host's list, else the current
+        generation plus every version this CLI has offered (a newer one adds to the list, the older ones stay)."""
+        own = [m["id"] for m in self.config.model_choices if m.get("id")]
+        if own:
+            return own
+        rep = self.agent_models() or {}
+        named = [re.fullmatch(r"([A-Z][a-z]+) (\d+)(?:\.(\d+))?", a["name"]) for a in rep.get("aliases") or []]
+        ids = {"-".join(["claude", m[1].lower(), *filter(None, m.groups()[1:])]) for m in named if m}
+        ids |= {p["id"] for p in rep.get("pinned") or []} | set(PINNED_MODELS)
+
+        def order(i: str) -> tuple[int, list[int], str]:
+            family = next((n for n, f in enumerate(MODEL_FAMILIES) if f"-{f}" in i), len(MODEL_FAMILIES))
+            return family, [*(-int(n) for n in re.findall(r"\d+", i)), 1], i  # newest first; "5" after "5.6"
+        return sorted(ids, key=order)
 
     def save_agent_models(self, report: dict[str, Any]) -> dict[str, Any]:
         def entries(key: str) -> list[dict[str, str]]:

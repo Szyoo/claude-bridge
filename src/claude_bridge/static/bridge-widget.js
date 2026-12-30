@@ -1736,27 +1736,28 @@ export function mountBridgeWidget(el, client, opts = {}) {
 
   // ---------- rendering ----------
   function turnEl(m) { const d = document.createElement('div'); d.className = `bridge-turn ${m.role}`; d.dataset.id = m.id; return d; }
-  function paint(id) {
+  // bulk: part of a whole page of messages — the caller scrolls once at the end (measuring after each one is slow on phones)
+  function paint(id, bulk = false) {
     const m = state.msgs.get(id); if (!m) return;
     const b = list.querySelector(`.bridge-turn[data-id="${id}"]`); if (!b) return;
-    const follow = nearBottom();
+    const follow = !bulk && nearBottom();
     renderTurn(b, m, { markdown: o.markdown, timestamps: prefs.timestamps, open: prefs.toolsOpen, fileUrl: (id) => client.fileUrl(id), lang: o.lang, expected: o.toolExpected, emptyThinking: o.emptyThinking,
       strings: { me: S.me, assistant: S.assistant, ...(o.strings.waitingHelper && { waitingHelper: o.strings.waitingHelper }), ...(o.strings.thinking && { thinking: o.strings.thinking }), ...(o.strings.thought && { thought: o.strings.thought }), ...(o.strings.stopped && { stopped: o.strings.stopped }) } });
     if (follow) scrollBottom();
-    syncTicker();
+    if (!bulk) syncTicker();
   }
   function schedulePaint(id) {
     state.dirty.add(id);
     if (state.raf) return;
     state.raf = requestAnimationFrame(() => { state.raf = null; for (const i of state.dirty) paint(i); state.dirty.clear(); });
   }
-  function upsert(m) {
+  function upsert(m, bulk = false) {
     const existed = state.msgs.has(m.id);
     if (existed) { const prev = state.msgs.get(m.id); m.events = m.events?.length ? m.events : prev.events; }
     state.msgs.set(m.id, m);
     if (!existed) { state.order.push(m.id); list.querySelector('.bridge-empty')?.remove(); list.appendChild(turnEl(m)); }
-    paint(m.id);
-    if (!existed) scrollBottom();
+    paint(m.id, bulk);
+    if (!existed && !bulk) scrollBottom();
   }
 
   function summary() {
@@ -1800,11 +1801,11 @@ export function mountBridgeWidget(el, client, opts = {}) {
     state.hasMore = keep.length ? state.hasMore : !!snap.has_more;
     list.innerHTML = '';
     state.msgs.clear(); state.order = [];
-    for (const m of keep) upsert(m);
+    for (const m of keep) upsert(m, true);
     state.threadRow = snap.thread;
     state.job = (snap.jobs || []).find(j => j.kind === 'compact') || (snap.jobs || [])[0] || null;
     if (!snap.messages.length) list.innerHTML = `<div class="bridge-empty">${esc(S.empty)}</div>`;
-    for (const m of snap.messages) upsert(m);
+    for (const m of snap.messages) upsert(m, true);
     state.queue = snap.queue || [];
     state.inflight = snap.inflight;
     setPending(!!snap.inflight);
@@ -1842,7 +1843,7 @@ export function mountBridgeWidget(el, client, opts = {}) {
       const fresh = (r.items || []).filter(m => !state.msgs.has(m.id));
       for (const m of fresh) { state.msgs.set(m.id, m); list.insertBefore(turnEl(m), anchor); }
       state.order = [...fresh.map(m => m.id), ...state.order];
-      for (const m of fresh) paint(m.id);
+      for (const m of fresh) paint(m.id, true);
       list.scrollTop = t0 + (list.scrollHeight - h0);  // stay on what was being read
       state.hasMore = !!r.has_more;
     } catch (e) { toast(e.message, true); }

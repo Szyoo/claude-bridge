@@ -60,7 +60,7 @@ claude-bridge status    # 检查服务端连通性与本机 claude 登录状态
 | `CLAUDE_BRIDGE_PROFILES` | 按模式（scope）覆盖工作目录、工具、权限的 JSON 文件 |
 | `CLAUDE_BRIDGE_BACKENDS` | 其他后端（Anthropic 兼容接口，如 DeepSeek）的私有 JSON 文件，只给指定管理员的网页端用，见下方「其他后端」 |
 | `CLAUDE_BRIDGE_SCAN_LOCAL_USAGE` | `1` = worker 上报本机所有 Claude Code 会话的用量（读 `~/.claude/projects` 的 transcript，只发送每分钟的 token 合计与 API 标价等价，不含内容），用于自动标定额度 |
-| `CLAUDE_BRIDGE_DESKTOP_OWNERS` | 允许在网页「桌面端」里查看并继续本机 Claude 桌面端 Code 会话的账户 id（逗号分隔，须为管理员；`serve --multi-user` 才有）。默认空 = 关闭。会话内容只经服务器内存转发，不落库；同一会话两边不会同时跑：桌面端在回答时网页的消息排队等待 |
+| `CLAUDE_BRIDGE_DESKTOP_OWNERS` | 允许在网页「桌面端」里查看并继续本机 Claude 桌面端 Code 会话的账户 id（逗号分隔，须为管理员；`serve --multi-user` 才有）。默认空 = 关闭。会话内容只经服务器内存转发，不落库；网页上选的型号和思考深度记在本机 `~/.claude-bridge/desktop.json`；同一会话两边不会同时跑：桌面端在回答时网页的消息排队等待 |
 | `CLAUDE_BRIDGE_CONCURRENCY` | worker 同时执行的任务数（缺省 1）；多用户模式下管理员可在「管理 › helper」覆盖，约 30 秒生效 |
 | `CLAUDE_BRIDGE_CLIENT_TOOLS` / `_CONTENT_BLOCKS` | `1` = 启用调用方工具 / 完整内容流（见 [docs/caller-tools-and-content.md](docs/caller-tools-and-content.md)） |
 
