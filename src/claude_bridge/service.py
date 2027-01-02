@@ -40,6 +40,8 @@ def check_compact_window(v: Any) -> int:
     if n and not COMPACT_WINDOW_MIN <= n <= 1_000_000:
         raise BadRequest(f"自动压缩阈值需为 0（默认）或 {COMPACT_WINDOW_MIN}..1000000 tokens")
     return n
+HISTORY_MESSAGES, HISTORY_CHARS, HISTORY_MESSAGE_CHARS = 200, 60_000, 12_000
+_ERROR_NOTE = re.compile(r"\n\n> ❌ .*\Z", re.S)  # finish() appends it to a failed answer
 MODEL_FAMILIES = ("opus", "sonnet", "haiku", "fable")
 PINNED_MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5",
                  "claude-fable-5-2", "claude-fable-5-1")
@@ -550,6 +552,8 @@ class BridgeService:
             "text": "\n\n".join(t for t, _ in parts if t),
             "settings": turn_settings,
             "session_id": th.get("session_id"),
+            # answered before but without a session now: the worker gives claude the conversation's text instead
+            **({"recall": True} if not th.get("session_id") and self.store.has_answer(tid, asst_msg["id"]) else {}),
             "scope": th.get("scope") or "",
             "owner": owner,
             **({"sandbox": True} if self._sandboxed(owner) else {}),
@@ -622,6 +626,37 @@ class BridgeService:
             return {"status": "interrupting"}  # finish() of the cancelled job opens the turn
         started = self.drain_queue(thread)
         return {"status": "started" if started else "empty", **(started or {})}
+
+    def job_history(self, job_id: int) -> list[dict[str, str]]:
+        """Agent side: the text of the job's conversation before this turn, for a worker whose CLI session is gone.
+        The newest messages win when it is long."""
+        job = self.store.get_job(job_id)
+        msg = self.store.message_by_job(job_id)
+        if not job or not msg:
+            raise NotFound("没有这个任务")
+        rows = self.store.messages(msg["thread"], limit=HISTORY_MESSAGES, with_events=False, tail=True, before_id=msg["id"])
+        while rows and rows[-1]["role"] == "user":  # this turn's own
+            rows.pop()
+        out: list[dict[str, str]] = []
+        left = HISTORY_CHARS
+        for m in reversed(rows):
+            if m["role"] not in ("user", "assistant"):
+                continue
+            text = m["content"] or ""
+            if m["status"] == "error":
+                text = _ERROR_NOTE.sub("", text)
+            text = text.strip()
+            if m["files"]:
+                text = f"[图片 {len(m['files'])} 张] {text}".strip()
+            if not text:
+                continue
+            if len(text) > HISTORY_MESSAGE_CHARS:
+                text = text[:HISTORY_MESSAGE_CHARS] + "…（后面略）"
+            left -= len(text)
+            if left < 0:
+                break
+            out.append({"role": m["role"], "text": text})
+        return out[::-1]
 
     def claim_inbox(self, job_id: int) -> dict[str, Any]:
         """Agent side: queued messages for the running turn. The worker writes them to claude's input and reports

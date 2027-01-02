@@ -185,6 +185,7 @@ class FakeClient:
         self.job_state = {"status": "running", "cancel_requested": False}
         self.get_job_calls = 0
         self.fail_posts = 0
+        self.history: list[dict] | None = []
         self.inbox: list[dict] = []  # handed out once by claim_inbox
 
     def next_job(self, worker, kinds, wait=25):
@@ -200,6 +201,11 @@ class FakeClient:
             raise BridgeClientError("down")
         self.posts.append({"status": status, "deltas": deltas or [], "events": events or []})
         return {"ok": True, "cancel": bool(self.cancel_on_text) and self.cancel_on_text in self.text}
+
+    def job_history(self, job_id):
+        if self.history is None:
+            raise BridgeClientError("down")
+        return self.history
 
     def claim_inbox(self, job_id):
         items, self.inbox = self.inbox, []
@@ -396,15 +402,75 @@ def test_request_stop_mid_chat(tmp_path):
 
 
 def test_bad_session_resets_and_claude_error_kind(tmp_path):
-    worker, client = make_worker(tmp_path, [init_ev(), result_ev(is_error=True, text="No conversation found with session ID old")])
+    worker, client = make_worker(tmp_path, [init_ev(), result_ev(is_error=True, text="Session is corrupt")])
     worker.run_chat(chat_job(session_id="old"))
     fin = client.finished[0]
     assert fin["ok"] is False and fin["reset_session"] is True and fin["error_kind"] == "bad_session"
-    assert "No conversation found" in fin["error"]
+    assert "Session is corrupt" in fin["error"]
 
     worker, client = make_worker(tmp_path, [init_ev(), result_ev(is_error=True, text="Rate limited")])
     worker.run_chat(chat_job())
     assert client.finished[0]["reset_session"] is False and client.finished[0]["error_kind"] == "claude"
+
+
+NOISE = "⚠ claude.ai connectors are disabled because ANTHROPIC_API_KEY or another auth source is set"
+
+
+def lost_session_claude(tmp_path):
+    """Fails like the CLI does when --resume names a deleted session; answers normally without --resume."""
+    good = make_fake_claude(tmp_path, HAPPY, name="good")
+    script = tmp_path / "lost"
+    script.write_text(f"""#!/bin/sh
+case " $* " in *" --resume old "*)
+  echo '{NOISE}' >&2
+  echo 'No conversation found with session ID: old' >&2
+  echo '{json.dumps(result_ev(is_error=True, text="", session_id="other"))}'
+  exit 1;;
+esac
+exec {good} "$@"
+""")
+    script.chmod(0o755)
+    return str(script)
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_a_deleted_session_starts_over_with_the_conversation(tmp_path, live):
+    worker, client = make_worker(tmp_path, HAPPY, accept_input=live)
+    worker.config.claude_bin = lost_session_claude(tmp_path)
+    client.history = [{"role": "user", "text": "旧问题"}, {"role": "assistant", "text": "旧回答"}]
+    worker.run_chat(chat_job(session_id="old", text="接着说"))
+    [fin] = client.finished
+    assert fin["ok"] is True and fin["session_id"] == SID and client.text.strip() == "你好世界"
+    assert [e["data"]["text"] for e in client.events("notice")] == ["之前的会话记录已经不在这台电脑上，已带着这个对话的文字记录接着回答"]
+    sent = (tmp_path / "stdin.txt").read_text() if live else json.loads((tmp_path / "args.json").read_text())[1]
+    sent = json.loads(sent)["message"]["content"] if live else sent
+    sent = sent if isinstance(sent, str) else sent[-1]["text"]
+    assert "用户：旧问题" in sent and "Claude：旧回答" in sent and sent.endswith("接着说")
+    assert "--resume" not in json.loads((tmp_path / "args.json").read_text())
+
+
+def test_a_deleted_session_without_its_history_says_so(tmp_path):
+    worker, client = make_worker(tmp_path, HAPPY)
+    worker.config.claude_bin = lost_session_claude(tmp_path)
+    client.history = None
+    worker.run_chat(chat_job(session_id="old"))
+    [fin] = client.finished
+    assert fin["ok"] is False and fin["reset_session"] is True and "再发一次" in fin["error"]
+
+
+def test_a_thread_whose_session_was_reset_gets_its_history(tmp_path):
+    worker, client = make_worker(tmp_path, HAPPY)
+    client.history = [{"role": "user", "text": "旧问题"}]
+    job = chat_job()
+    job["payload"]["recall"] = True
+    worker.run_chat(job)
+    assert "用户：旧问题" in json.loads((tmp_path / "args.json").read_text())[1] and client.finished[0]["ok"] is True
+
+
+def test_unrelated_cli_warnings_stay_out_of_errors(tmp_path):
+    worker, client = make_worker(tmp_path, [init_ev(), {"__stderr__": NOISE}, {"__stderr__": "real reason"}], exit_code=1)
+    worker.run_chat(chat_job())
+    assert "real reason" in client.finished[0]["error"] and "connectors" not in client.finished[0]["error"]
 
 
 def test_max_turns_says_so_instead_of_stderr_noise(tmp_path):

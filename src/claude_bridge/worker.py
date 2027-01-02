@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -1121,8 +1121,10 @@ class Worker:
             elif ev.get("type") == "result":
                 result = ev
         if result is None:
-            raise RuntimeError(f"claude 未返回 result（exit {proc.returncode}）：{out.get('stderr', '').strip()[-300:]}")
+            raise RuntimeError(f"claude 未返回 result（exit {proc.returncode}）：{cli_errors(out.get('stderr', '').splitlines())[-300:]}")
         if result.get("is_error"):
+            if LOST_SESSION.search(f"{result.get('result') or ''}\n{out.get('stderr', '')}"):
+                raise RuntimeError("这个对话的会话记录已经不在这台电脑上，不用压缩：直接发消息，会带着聊天记录重新开始")
             raise RuntimeError(f"压缩失败：{result.get('result')}")
         if meta is None:
             raise RuntimeError("claude 没有报告压缩结果（compact_boundary）")
@@ -1299,6 +1301,25 @@ def model_display_name(text: str | None) -> str | None:
     return m.group(1).strip() if m else None
 
 
+LOST_SESSION = re.compile(r"No conversation found with session ID", re.I)
+_CLI_NOISE = re.compile(r"^\W*claude\.ai connectors are disabled\b")  # printed on every run that uses an API key
+RECALL_NOTE = "之前的会话记录已经不在这台电脑上，已带着这个对话的文字记录接着回答"
+
+
+def cli_errors(lines: Iterable[str]) -> str:
+    """What claude wrote to stderr, without warnings that have nothing to do with the failure."""
+    return "\n".join(line for line in lines if not _CLI_NOISE.match(line)).strip()
+
+
+def recall_text(items: list[dict[str, Any]], assistant: str) -> str:
+    """The conversation so far as text, put in front of the prompt when its CLI session no longer exists."""
+    if not items:
+        return ""
+    said = "\n\n".join(f"{'用户' if m['role'] == 'user' else assistant}：{m['text']}" for m in items)
+    return ("（这个对话之前的会话记录已经不在了。下面是此前的文字记录，接着它聊；当时的图片和工具调用过程不在里面，需要时重新查看。）\n"
+            f"<conversation_history>\n{said}\n</conversation_history>\n\n【用户现在说】\n")
+
+
 class ChatRunner:
     def __init__(self, worker: Worker, job: dict[str, Any]) -> None:
         self.worker = worker
@@ -1309,6 +1330,8 @@ class ChatRunner:
         self.last_activity = time.time()  # last stdout line from claude (idle_timeout)
         self.started_at = self.last_activity
         self._cleanup: list[str] = []  # temp files removed when the run ends
+        self._lost = False  # --resume found no such session and nothing was answered
+        self.history = ""  # the conversation so far, for a new session that replaces a lost one
         self._kill_lock = threading.Lock()
         self._done = threading.Event()
         self.stderr_tail: deque[str] = deque(maxlen=200)
@@ -1337,6 +1360,39 @@ class ChatRunner:
 
     def run(self) -> None:
         p = self.job.get("payload") or {}
+        if p.get("recall") and not p.get("session_id") and not (p.get("settings") or {}).get("system"):
+            if not self._recall():
+                return
+        self._attempt()
+        if not self._lost:
+            return
+        # the session's file is gone (the CLI deletes old ones): answer in a new session that is given the conversation
+        log.info("job #%s: session %s is gone; starting over with the conversation's text", self.job["id"], p.get("session_id"))
+        if not self._recall():
+            return
+        self.job = {**self.job, "payload": {**p, "session_id": None}}
+        self._lost, self._replay_seen = False, False
+        self._done = threading.Event()
+        self._cleanup, self.stderr_tail = [], deque(maxlen=200)
+        self._delivered.clear()
+        self._attempt()
+
+    def _recall(self) -> bool:
+        """Fetch the conversation's text for the prompt; without it the job ends here (never answer as if nothing was said)."""
+        try:
+            items = self.worker.client.job_history(self.job["id"])
+        except BridgeClientError as e:
+            log.warning("job #%s: fetching the conversation failed: %s", self.job["id"], e)
+            self.worker._safe_finish(self.job["id"], ok=False, error="之前的会话记录已经不在这台电脑上，聊天记录也没能取回，请再发一次",
+                                     error_kind="bad_session", reset_session=True)
+            return False
+        self.history = recall_text(items, self.assistant_name)
+        if self.history:
+            self.emitter.add_event("notice", {"text": RECALL_NOTE, "at": 0})
+        return True
+
+    def _attempt(self) -> None:
+        p = self.job.get("payload") or {}
         text = p.get("text", "")
         settings = p.get("settings") or {}
         session_id = p.get("session_id") or None
@@ -1351,6 +1407,7 @@ class ChatRunner:
                 ctx = ""
             if ctx:
                 prompt = ctx + text
+        prompt = self.history + prompt
         replace_system = settings.get('system')  # the caller's own system prompt, replacing the CLI's
         system_prompt = '' if replace_system else (self.worker.hooks.system_prompt(p) or self.cfg.system_prompt)
         if settings.get('instructions'):
@@ -1432,6 +1489,8 @@ class ChatRunner:
             start_new_session=True,
         )
         proc = self.proc
+        if self.kill_reason is not None:  # stopped between two attempts, when there was no process to end
+            self._terminate(proc)
         if via_stdin and proc.stdin is not None:
             try:
                 proc.stdin.write(stdin_data)
@@ -1648,7 +1707,12 @@ class ChatRunner:
         jid = self.job["id"]
         effort = settings.get("effort") or None
         summary = st.summary(effort=effort)
-        stderr = "\n".join(self.stderr_tail).strip()[-400:]
+        stderr = cli_errors(self.stderr_tail)[-400:]
+        failed = st.result is None or st.result.get("is_error")
+        if failed and self.kill_reason is None and self.job["payload"].get("session_id") and not st.text_total \
+                and not settings.get("system") and LOST_SESSION.search(f"{(st.result or {}).get('result') or ''}\n{stderr}"):
+            self._lost = True  # run() starts over
+            return
         if self.kill_reason is not None or st.result is None or st.result.get("is_error"):
             self._book_interrupted(st)
 

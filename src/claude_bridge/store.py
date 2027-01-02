@@ -839,6 +839,10 @@ class BridgeStore:
         except (json.JSONDecodeError, AttributeError):
             return None
 
+    def has_answer(self, thread: str, before_id: int) -> bool:
+        return self._one("SELECT 1 AS x FROM bridge_messages WHERE thread=? AND id<? AND role='assistant' AND status='done' LIMIT 1",
+                         (thread, before_id)) is not None
+
     def message_by_job(self, job_id: int) -> dict[str, Any] | None:
         return self._one("SELECT * FROM bridge_messages WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,))
 

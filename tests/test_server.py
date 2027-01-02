@@ -300,3 +300,24 @@ def test_a_plain_stop_keeps_the_queue(web, agent):
     agent.post(f"/api/agent/jobs/{jid}/finish", json={"ok": False, "cancelled": True})
     assert web.get(f"/api/threads/{th}/messages").json()["inflight"] is None
     assert len(web.get(f"/api/threads/{th}").json()["queue"]) == 1
+
+
+def test_history_for_a_turn_whose_session_is_gone(web, agent):
+    def turn(text, **fin):
+        r = web.post("/api/send", json={"text": text, "scope": "stock"}).json()
+        job = _claim(agent)
+        got = agent.get(f"/api/agent/jobs/{r['job_id']}/history").json()["items"]
+        if fin.get("ok"):
+            agent.post(f"/api/agent/jobs/{r['job_id']}/events", json={"deltas": ["答" + text]})
+        agent.post(f"/api/agent/jobs/{r['job_id']}/finish", json=fin)
+        return job["payload"], got
+
+    p, got = turn("一", ok=True, result="{}", session_id="s1")
+    assert got == [] and "recall" not in p
+    p, got = turn("二", ok=False, error="坏了", reset_session=True)
+    assert p["session_id"] == "s1" and "recall" not in p
+    assert got == [{"role": "user", "text": "一"}, {"role": "assistant", "text": "答一"}]
+    p, got = turn("三", ok=True, result="{}", session_id="s2")
+    assert p["session_id"] is None and p["recall"] is True
+    assert [m["text"] for m in got] == ["一", "答一", "二"]  # the failed answer was only an error note
+    assert web.get("/api/agent/jobs/1/history").status_code == 401

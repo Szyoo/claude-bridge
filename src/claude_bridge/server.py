@@ -376,6 +376,10 @@ def create_bridge(
     def a_job_events(job_id: int, body: JobEventsIn):
         return _svc(service.apply_events, job_id, body)
 
+    @agent.get("/jobs/{job_id}/history")
+    def a_job_history(job_id: int):
+        return {"items": _svc(service.job_history, job_id)}
+
     @agent.post("/jobs/{job_id}/inbox")
     def a_job_inbox(job_id: int):
         return _svc(service.claim_inbox, job_id)
